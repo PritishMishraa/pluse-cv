@@ -29,6 +29,24 @@ Frontend: `http://localhost:5173`
 
 API: `http://localhost:8000`
 
+## Deployment
+
+Frontend is deployed on Vercel:
+
+- Project: `pulse-cv`
+- Production URL: `https://pulse-cv-beryl.vercel.app`
+- Build command: `bun install && cd apps/web && bun run build`
+- Output directory: `apps/web/dist`
+- Production environment variable: `VITE_RPPG_WS_URL=wss://api-production-93d7.up.railway.app/ws/rppg`
+
+Backend is deployed on Railway:
+
+- Project: `pulse-cv-api`
+- Service: `api`
+- API URL: `https://api-production-93d7.up.railway.app`
+- Health check: `https://api-production-93d7.up.railway.app/health`
+- Production environment variable: `PULSE_CV_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://pulse-cv-beryl.vercel.app,https://pulse-dhui0d8ja-pritishmishraas-projects.vercel.app`
+
 ## Offline Video
 
 ```sh
