@@ -7,7 +7,7 @@ import numpy as np
 from rppg.bpm import estimate_bpm
 from rppg.filters import preprocess
 from rppg.landmarks import FaceMeshDetector
-from rppg.quality import classify_quality
+from rppg.quality import MotionDiagnostics, assess_quality
 from rppg.roi import face_center, mean_rgb
 from rppg.signal_buffer import SignalBuffer
 
@@ -26,37 +26,42 @@ class RppgPipeline:
     def __init__(self, window_seconds: float = 30.0) -> None:
         self.detector = FaceMeshDetector()
         self.buffer = SignalBuffer(window_seconds=window_seconds)
+        self.last_quality: str | None = None
         logger.info("pipeline initialized window_seconds=%.1f", window_seconds)
 
     def process_frame(self, frame_bgr: np.ndarray, timestamp: float | None = None) -> dict:
         landmarks = self.detector.detect(frame_bgr)
         if landmarks is None:
-            quality, confidence = classify_quality(
-                self.buffer, face_visible=False, peak_strength=0.0
-            )
-            result = self._result(None, confidence, quality, [])
+            assessment = assess_quality(self.buffer, face_visible=False, peak_strength=0.0)
+            result = self._result(None, assessment.confidence, assessment.quality, [])
             logger.info(
-                "frame processed face=false quality=%s bpm=%s confidence=%.3f samples=%s fps=%.1f",
+                "frame processed face=false quality=%s bpm=%s confidence=%.3f "
+                "samples=%s fps=%.1f %s",
                 result["signalQuality"],
                 result["bpm"],
                 result["confidence"],
                 result["samplesCollected"],
                 result["fps"],
+                self._motion_log_fields(assessment.motion),
             )
+            self._log_quality_transition(result["signalQuality"], assessment.motion, 0.0)
             return result
 
         rgb = mean_rgb(frame_bgr, landmarks)
         if rgb is None:
-            result = self._result(None, 0.0, "no_face", [])
+            assessment = assess_quality(self.buffer, face_visible=False, peak_strength=0.0)
+            result = self._result(None, assessment.confidence, assessment.quality, [])
             logger.info(
                 "frame processed face=true roi=false quality=%s bpm=%s "
-                "confidence=%.3f samples=%s fps=%.1f",
+                "confidence=%.3f samples=%s fps=%.1f %s",
                 result["signalQuality"],
                 result["bpm"],
                 result["confidence"],
                 result["samplesCollected"],
                 result["fps"],
+                self._motion_log_fields(assessment.motion),
             )
+            self._log_quality_transition(result["signalQuality"], assessment.motion, 0.0)
             return result
 
         red, green, blue = rgb
@@ -70,15 +75,24 @@ class RppgPipeline:
         fps = self.buffer.fps()
         filtered = preprocess(self.buffer.values(), fps)
         bpm = estimate_bpm(filtered, fps)
-        quality, confidence = classify_quality(
+        assessment = assess_quality(
             self.buffer, face_visible=True, peak_strength=bpm.peak_strength
         )
         waveform = filtered[-180:].round(4).tolist() if filtered.size else []
-        reported_bpm, reported_spectrum = reportable_estimate(bpm.bpm, bpm.spectrum, quality)
-        result = self._result(reported_bpm, confidence, quality, waveform, reported_spectrum)
+        reported_bpm, reported_spectrum = reportable_estimate(
+            bpm.bpm, bpm.spectrum, assessment.quality
+        )
+        result = self._result(
+            reported_bpm,
+            assessment.confidence,
+            assessment.quality,
+            waveform,
+            reported_spectrum,
+        )
         logger.info(
             "frame processed face=true roi=true quality=%s bpm=%s confidence=%.3f "
-            "samples=%s fps=%.1f brightness=%.1f green=%.1f raw_bpm=%s peak_strength=%.4f",
+            "samples=%s fps=%.1f brightness=%.1f green=%.1f raw_bpm=%s "
+            "peak_strength=%.4f %s",
             result["signalQuality"],
             result["bpm"],
             result["confidence"],
@@ -88,6 +102,10 @@ class RppgPipeline:
             green,
             round(bpm.bpm, 1) if bpm.bpm is not None else None,
             bpm.peak_strength,
+            self._motion_log_fields(assessment.motion),
+        )
+        self._log_quality_transition(
+            result["signalQuality"], assessment.motion, bpm.peak_strength
         )
         return result
 
@@ -115,4 +133,43 @@ class RppgPipeline:
             "pipeline closed samples=%s fps=%.1f",
             len(self.buffer.samples),
             self.buffer.fps(),
+        )
+
+    def _log_quality_transition(
+        self, quality: str, motion: MotionDiagnostics, peak_strength: float
+    ) -> None:
+        if quality == self.last_quality:
+            return
+
+        logger.info(
+            "quality transition from=%s to=%s samples=%s fps=%.1f peak_strength=%.4f %s",
+            self.last_quality,
+            quality,
+            len(self.buffer.samples),
+            self.buffer.fps(),
+            peak_strength,
+            self._motion_log_fields(motion),
+        )
+        self.last_quality = quality
+
+    @staticmethod
+    def _round_optional(value: float | None, digits: int = 3) -> float | None:
+        return round(value, digits) if value is not None else None
+
+    @classmethod
+    def _format_center(cls, center: tuple[float, float] | None) -> str | None:
+        if center is None:
+            return None
+        return f"{round(center[0], 1)},{round(center[1], 1)}"
+
+    @classmethod
+    def _motion_log_fields(cls, motion: MotionDiagnostics) -> str:
+        return (
+            f"motion_score={cls._round_optional(motion.score)} "
+            f"motion_x_std={cls._round_optional(motion.x_stddev)} "
+            f"motion_y_std={cls._round_optional(motion.y_stddev)} "
+            f"motion_recent_samples={motion.recent_samples} "
+            f"motion_threshold={motion.threshold:.1f} "
+            f"motion_window_seconds={motion.window_seconds:.1f} "
+            f"face_center={cls._format_center(motion.current_center)}"
         )
