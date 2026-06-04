@@ -13,6 +13,10 @@ from rppg.signal_buffer import SignalBuffer
 
 logger = logging.getLogger(__name__)
 
+BPM_OUTLIER_THRESHOLD = 18.0
+BPM_FAST_ALPHA = 0.22
+BPM_SLOW_ALPHA = 0.08
+
 
 def reportable_estimate(
     bpm: float | None, spectrum: list[dict[str, float]], quality: str
@@ -22,10 +26,35 @@ def reportable_estimate(
     return bpm, spectrum
 
 
+class BpmStabilizer:
+    def __init__(self) -> None:
+        self.value: float | None = None
+
+    def update(self, bpm: float | None) -> float | None:
+        if bpm is None:
+            return self.value
+
+        if self.value is None:
+            self.value = bpm
+            return self.value
+
+        delta = bpm - self.value
+        if abs(delta) > BPM_OUTLIER_THRESHOLD:
+            return self.value
+
+        alpha = BPM_FAST_ALPHA if abs(delta) <= 8 else BPM_SLOW_ALPHA
+        self.value += delta * alpha
+        return self.value
+
+    def clear(self) -> None:
+        self.value = None
+
+
 class RppgPipeline:
     def __init__(self, window_seconds: float = 30.0) -> None:
         self.detector = FaceMeshDetector()
         self.buffer = SignalBuffer(window_seconds=window_seconds)
+        self.bpm_stabilizer = BpmStabilizer()
         self.last_quality: str | None = None
         logger.info("pipeline initialized window_seconds=%.1f", window_seconds)
 
@@ -82,8 +111,9 @@ class RppgPipeline:
         reported_bpm, reported_spectrum = reportable_estimate(
             bpm.bpm, bpm.spectrum, assessment.quality
         )
+        stable_bpm = self.bpm_stabilizer.update(reported_bpm)
         result = self._result(
-            reported_bpm,
+            stable_bpm if reported_bpm is not None else None,
             assessment.confidence,
             assessment.quality,
             waveform,
@@ -92,7 +122,7 @@ class RppgPipeline:
         logger.info(
             "frame processed face=true roi=true quality=%s bpm=%s confidence=%.3f "
             "samples=%s fps=%.1f brightness=%.1f green=%.1f raw_bpm=%s "
-            "peak_strength=%.4f %s",
+            "peak_strength=%.4f stable_bpm=%s %s",
             result["signalQuality"],
             result["bpm"],
             result["confidence"],
@@ -102,6 +132,7 @@ class RppgPipeline:
             green,
             round(bpm.bpm, 1) if bpm.bpm is not None else None,
             bpm.peak_strength,
+            round(stable_bpm, 1) if stable_bpm is not None else None,
             self._motion_log_fields(assessment.motion),
         )
         self._log_quality_transition(

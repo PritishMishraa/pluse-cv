@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from rppg.pipeline import RppgPipeline, reportable_estimate
+from rppg.pipeline import BpmStabilizer, RppgPipeline, reportable_estimate
 
 
 def test_pipeline_returns_no_face_result_for_blank_frame() -> None:
@@ -33,3 +33,20 @@ def test_reportable_estimate_keeps_bpm_for_good_signal() -> None:
 
     assert bpm == 75.0
     assert reported_spectrum == spectrum
+
+
+def test_bpm_stabilizer_rejects_large_peak_jumps() -> None:
+    stabilizer = BpmStabilizer()
+
+    assert stabilizer.update(56.0) == 56.0
+    assert stabilizer.update(96.0) == 56.0
+
+
+def test_bpm_stabilizer_eases_plausible_changes() -> None:
+    stabilizer = BpmStabilizer()
+
+    assert stabilizer.update(70.0) == 70.0
+    updated = stabilizer.update(74.0)
+
+    assert updated is not None
+    assert 70.0 < updated < 74.0
