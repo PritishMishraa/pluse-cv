@@ -1,0 +1,5 @@
+{
+  "buildCommand": "bun --cwd apps/web install && bun --cwd apps/web run build",
+  "outputDirectory": "apps/web/dist",
+  "framework": "vite"
+}
